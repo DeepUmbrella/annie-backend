@@ -70,8 +70,14 @@ jobs:
 
           address=$(docker port "$backend" 3000/tcp)
           api="http://$address/api/v1"
-          curl --fail --silent --show-error --retry 12 --retry-delay 1 --retry-connrefused \
-            --max-time 5 "$api/health" | jq -e '.status == "ok" and .service == "annie-backend"'
+          for attempt in {1..30}; do
+            if curl --fail --silent --max-time 2 "$api/health" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl --fail --silent --show-error --max-time 5 "$api/health" \
+            | jq -e '.status == "ok" and .service == "annie-backend"'
           curl --fail --silent --show-error --max-time 10 "$api/blog/posts" \
             | jq -e 'length == 1 and .[0].slug == "ci-smoke" and .[0].author == {"username": "ci_author"}'
           curl --fail --silent --show-error --max-time 10 "$api/blog/posts/ci-smoke" \
