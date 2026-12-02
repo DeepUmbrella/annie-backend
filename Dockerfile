@@ -1,10 +1,11 @@
+ARG NODE_IMAGE=docker.m.daocloud.io/library/node:22-alpine
+
 # Build stage
-FROM docker.m.daocloud.io/library/node:22-alpine AS builder
+FROM ${NODE_IMAGE} AS builder
 
 WORKDIR /app
 
-# Install dumb-init for proper signal handling
-RUN apk add --no-cache dumb-init
+RUN apk add --no-cache openssl
 
 ARG NPM_REGISTRY=https://registry.npmmirror.com
 
@@ -18,25 +19,19 @@ RUN npm config set registry "${NPM_REGISTRY}" \
   && npm ci --prefer-offline --no-audit --no-fund \
   && npm cache clean --force
 
-# Copy source code
-COPY . .
+COPY nest-cli.json tsconfig.json tsconfig.build.json prisma.config.ts ./
+COPY prisma ./prisma
+COPY src ./src
 
-# Generate Prisma client before TypeScript build
-ARG DATABASE_URL
-ENV DATABASE_URL=${DATABASE_URL}
-RUN npx prisma generate
-
-# Build application
-RUN npm run build
-
-# Remove dev dependencies before copying runtime artifacts
-RUN npm prune --omit=dev
+# The build generates the Prisma client using a placeholder URL.
+RUN npm run build \
+  && npm prune --omit=dev --no-audit --no-fund
 
 # Production stage
-FROM docker.m.daocloud.io/library/node:22-alpine AS runner
+FROM ${NODE_IMAGE} AS runner
 
 # Install dumb-init
-RUN apk add --no-cache dumb-init curl
+RUN apk add --no-cache dumb-init curl openssl
 
 # Create non-root user
 RUN addgroup -g 1001 -S nodejs && adduser -S nestjs -u 1001
@@ -49,6 +44,7 @@ COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/prisma.config.ts ./prisma.config.ts
+COPY docs ./docs
 
 # Change ownership to non-root user
 RUN chown -R nestjs:nodejs /app

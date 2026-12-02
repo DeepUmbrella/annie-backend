@@ -1,0 +1,121 @@
+name: Backend CI and image
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  NODE_IMAGE: docker.io/library/node:22-alpine
+  NPM_REGISTRY: https://registry.npmjs.org
+
+jobs:
+  verify:
+    name: Build and smoke-test backend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the production container
+        run: docker build --tag annie-backend:ci --build-arg NODE_IMAGE --build-arg NPM_REGISTRY .
+
+      - name: Test the image with a fresh PostgreSQL database
+        run: |
+          set -euo pipefail
+          network=annie-backend-ci
+          postgres=annie-backend-postgres-ci
+          backend=annie-backend-app-ci
+          database_password=$(openssl rand -hex 24)
+          jwt_secret=$(openssl rand -hex 24)
+          database_url="postgresql://annie:$database_password@postgres:5432/annie_db?schema=public"
+
+          cleanup() {
+            docker rm --force "$backend" "$postgres" >/dev/null 2>&1 || true
+            docker network rm "$network" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          docker network create "$network" >/dev/null
+          docker run --detach --name "$postgres" --network "$network" --network-alias postgres \
+            --env POSTGRES_USER=annie --env POSTGRES_DB=annie_db \
+            --env POSTGRES_PASSWORD="$database_password" docker.io/library/postgres:15 >/dev/null
+          for attempt in {1..30}; do
+            if docker exec "$postgres" pg_isready -h 127.0.0.1 -U annie -d annie_db >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$postgres" pg_isready -h 127.0.0.1 -U annie -d annie_db
+
+          docker run --rm --network "$network" --env DATABASE_URL="$database_url" \
+            annie-backend:ci ./node_modules/.bin/prisma migrate deploy
+          docker exec --interactive "$postgres" psql --username annie --dbname annie_db \
+            --set ON_ERROR_STOP=1 <<'SQL'
+          INSERT INTO users (id, username, email, password_hash, updated_at)
+          VALUES ('ci-author-id', 'ci_author', 'ci_author@example.invalid', 'test-fixture', CURRENT_TIMESTAMP);
+          INSERT INTO posts (id, slug, title, content, author_id, published, published_at, updated_at)
+          VALUES ('ci-post-id', 'ci-smoke', 'CI post', 'CI body', 'ci-author-id', true, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
+          SQL
+          docker run --detach --name "$backend" --network "$network" \
+            --publish 127.0.0.1::3000 --env DATABASE_URL="$database_url" \
+            --env JWT_SECRET="$jwt_secret" annie-backend:ci >/dev/null
+
+          address=$(docker port "$backend" 3000/tcp)
+          api="http://$address/api/v1"
+          curl --fail --silent --show-error --retry 12 --retry-delay 1 --retry-connrefused \
+            --max-time 5 "$api/health" | jq -e '.status == "ok" and .service == "annie-backend"'
+          curl --fail --silent --show-error --max-time 10 "$api/blog/posts" \
+            | jq -e 'length == 1 and .[0].slug == "ci-smoke" and .[0].author == {"username": "ci_author"}'
+          curl --fail --silent --show-error --max-time 10 "$api/blog/posts/ci-smoke" \
+            | jq -e '.slug == "ci-smoke" and .author == {"username": "ci_author"}'
+          curl --fail --silent --show-error --max-time 10 "$api/docs/tree" \
+            | jq -e 'any(.[]; .type == "file" and .path == "getting-started")'
+          curl --fail --silent --show-error --max-time 10 "$api/docs/api/authentication" \
+            | jq -e '.content | type == "string" and length > 0'
+
+  publish:
+    name: Publish the backend image to GHCR
+    needs: verify
+    if: github.repository == 'DeepUmbrella/annie-backend' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/deepumbrella/annie-backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Sign in to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+
+      - name: Build and publish the image
+        run: |
+          set -euo pipefail
+          docker buildx create --driver docker-container --use
+          metadata="$RUNNER_TEMP/backend-image.json"
+          docker buildx build --platform linux/amd64 --push \
+            --build-arg NODE_IMAGE \
+            --build-arg NPM_REGISTRY \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --tag "$IMAGE:$GITHUB_SHA" --metadata-file "$metadata" .
+          digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$metadata")
+          {
+            printf '### Published backend image\n\n'
+            printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
+            printf -- '- Image: `%s@%s`\n' "$IMAGE" "$digest"
+          } >> "$GITHUB_STEP_SUMMARY"

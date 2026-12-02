@@ -10,7 +10,7 @@ export class BlogService {
       where: { published },
       include: {
         author: {
-          include: { profile: true },
+          select: { username: true },
         },
         tags: {
           include: { tag: true },
@@ -25,7 +25,7 @@ export class BlogService {
       where: { slug },
       include: {
         author: {
-          include: { profile: true },
+          select: { username: true },
         },
         tags: {
           include: { tag: true },

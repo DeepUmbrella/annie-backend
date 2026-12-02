@@ -20,9 +20,14 @@ export class DocsService {
   private docsPath = path.join(process.cwd(), 'docs');
 
   async getDocContent(docPath: string) {
-    const fullPath = path.join(this.docsPath, `${docPath}.md`);
-
     try {
+      const docsRoot = await fs.promises.realpath(this.docsPath);
+      const fullPath = await fs.promises.realpath(
+        path.resolve(docsRoot, `${docPath}.md`),
+      );
+      if (!fullPath.startsWith(`${docsRoot}${path.sep}`)) {
+        throw new Error('文档不存在');
+      }
       const content = await fs.promises.readFile(fullPath, 'utf-8');
       return { content };
     } catch {
