@@ -10,7 +10,6 @@ export class PrismaService
 {
   constructor(configService: ConfigService) {
     const databaseUrl = configService.get('database.url') as string;
-    console.log('DATABASE_URL from config:', databaseUrl);
     const adapter = new PrismaPg({ connectionString: databaseUrl });
     super({ adapter });
   }
