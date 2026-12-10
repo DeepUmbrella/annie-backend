@@ -2,6 +2,7 @@ import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AppModule } from './app.module';
+import { getLogtoSettings } from './modules/auth/logto-settings';
 
 const DEFAULT_CORS_ORIGINS = [
   'http://localhost:3000',
@@ -29,6 +30,10 @@ async function bootstrap() {
   const corsOrigins = parseCorsOrigins(
     configService.get<string>('CORS_ORIGIN'),
   );
+  const logto = getLogtoSettings(configService);
+  if (logto && !corsOrigins.includes(logto.frontendOrigin)) {
+    corsOrigins.push(logto.frontendOrigin);
+  }
 
   // Enable CORS
   app.enableCors({

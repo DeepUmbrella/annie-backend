@@ -1,0 +1,287 @@
+import { randomBytes } from 'node:crypto';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
+import { Prisma } from '@prisma/client';
+import type { Request, Response } from 'express';
+import type { Configuration } from 'openid-client';
+import { PrismaService } from '../../common/database/prisma.service';
+import {
+  getLogtoSettings,
+  readCookie,
+  requireAnnieOrigin,
+  sessionTokenHash,
+} from './logto-settings';
+
+const transactionSeconds = 10 * 60;
+const sessionMilliseconds = 7 * 24 * 60 * 60 * 1000;
+
+type LoginTransaction = {
+  state: string;
+  nonce: string;
+  verifier: string;
+  returnUrl: string;
+};
+
+class AccountLinkRequired extends Error {}
+
+@Injectable()
+export class LogtoAuthService {
+  readonly settings: ReturnType<typeof getLogtoSettings>;
+  private readonly logger = new Logger(LogtoAuthService.name);
+  private clientConfiguration?: Promise<Configuration>;
+
+  constructor(
+    config: ConfigService,
+    private readonly jwt: JwtService,
+    private readonly prisma: PrismaService,
+  ) {
+    this.settings = getLogtoSettings(config);
+  }
+
+  async begin(
+    response: Response,
+    mode: 'login' | 'register',
+    returnTo: unknown,
+  ) {
+    const settings = this.requireSettings();
+    const client = await import('openid-client');
+    const configuration = await this.getClientConfiguration();
+    const transaction: LoginTransaction = {
+      state: client.randomState(),
+      nonce: client.randomNonce(),
+      verifier: client.randomPKCECodeVerifier(),
+      returnUrl: this.safeReturnUrl(returnTo, settings.frontendOrigin),
+    };
+
+    const authorization = client.buildAuthorizationUrl(configuration, {
+      redirect_uri: settings.callback.href,
+      response_type: 'code',
+      scope: 'openid profile email',
+      code_challenge: await client.calculatePKCECodeChallenge(
+        transaction.verifier,
+      ),
+      code_challenge_method: 'S256',
+      state: transaction.state,
+      nonce: transaction.nonce,
+      first_screen: mode === 'register' ? 'register' : 'sign_in',
+    });
+
+    const proof = this.jwt.sign(transaction, {
+      secret: settings.cookieSecret,
+      algorithm: 'HS256',
+      audience: settings.appId,
+      expiresIn: transactionSeconds,
+    });
+    response.cookie(settings.transactionCookie, proof, {
+      ...settings.cookieOptions,
+      maxAge: transactionSeconds * 1000,
+    });
+    response.redirect(authorization.href);
+  }
+
+  async complete(request: Request, response: Response) {
+    const settings = this.requireSettings();
+    const proof = readCookie(request, settings.transactionCookie);
+    response.clearCookie(settings.transactionCookie, settings.cookieOptions);
+
+    try {
+      if (!proof) throw new Error('Missing login transaction');
+      const transaction = this.jwt.verify<LoginTransaction>(proof, {
+        secret: settings.cookieSecret,
+        algorithms: ['HS256'],
+        audience: settings.appId,
+      });
+      const callback = new URL(settings.callback);
+      callback.search = new URL(request.originalUrl, settings.callback).search;
+
+      const client = await import('openid-client');
+      const configuration = await this.getClientConfiguration();
+      const tokens = await client.authorizationCodeGrant(
+        configuration,
+        callback,
+        {
+          expectedState: transaction.state,
+          expectedNonce: transaction.nonce,
+          pkceCodeVerifier: transaction.verifier,
+          idTokenExpected: true,
+        },
+      );
+      const claims = tokens.claims();
+      if (!claims?.sub || !claims.iss) throw new Error('Missing OIDC identity');
+
+      const identity = { logtoIssuer: claims.iss, logtoSubject: claims.sub };
+      const existing = await this.findAccount(identity);
+      const account =
+        existing ??
+        (await this.createAccount(identity, async () =>
+          client.fetchUserInfo(configuration, tokens.access_token, claims.sub),
+        ));
+      const sessionToken = randomBytes(32).toString('base64url');
+      const expiresAt = new Date(Date.now() + sessionMilliseconds);
+      const previousToken = readCookie(request, settings.sessionCookie);
+
+      await this.prisma.$transaction([
+        this.prisma.session.deleteMany({
+          where: {
+            OR: [
+              { userId: account.id, expiresAt: { lte: new Date() } },
+              ...(previousToken
+                ? [{ token: sessionTokenHash(previousToken) }]
+                : []),
+            ],
+          },
+        }),
+        this.prisma.session.create({
+          data: {
+            userId: account.id,
+            token: sessionTokenHash(sessionToken),
+            expiresAt,
+          },
+        }),
+      ]);
+      response.cookie(settings.sessionCookie, sessionToken, {
+        ...settings.cookieOptions,
+        maxAge: sessionMilliseconds,
+      });
+      response.redirect(transaction.returnUrl);
+    } catch (error) {
+      const code =
+        error instanceof AccountLinkRequired
+          ? 'account_link_required'
+          : 'auth_failed';
+      this.logger.warn(`Logto callback ended with ${code}`);
+      response.redirect(
+        new URL(`/login?error=${code}`, settings.frontendOrigin).href,
+      );
+    }
+  }
+
+  async logout(request: Request, response: Response) {
+    const settings = this.requireSettings();
+    requireAnnieOrigin(request, settings.frontendOrigin);
+    const token = readCookie(request, settings.sessionCookie);
+    if (token)
+      await this.prisma.session.deleteMany({
+        where: { token: sessionTokenHash(token) },
+      });
+    response.clearCookie(settings.sessionCookie, settings.cookieOptions);
+
+    const fallback = `${settings.frontendOrigin}/`;
+    try {
+      const client = await import('openid-client');
+      const configuration = await this.getClientConfiguration();
+      const endSession = client.buildEndSessionUrl(configuration, {
+        client_id: settings.appId,
+        post_logout_redirect_uri: fallback,
+      });
+      return { redirectUrl: endSession.href };
+    } catch {
+      this.logger.warn('Logto end-session URL is unavailable');
+      return { redirectUrl: fallback };
+    }
+  }
+
+  private requireSettings() {
+    if (!this.settings) throw new NotFoundException();
+    return this.settings;
+  }
+
+  private getClientConfiguration() {
+    const settings = this.requireSettings();
+    this.clientConfiguration ??= import('openid-client')
+      .then((client) =>
+        client.discovery(
+          settings.issuer,
+          settings.appId,
+          settings.appSecret,
+          client.ClientSecretBasic(settings.appSecret),
+          { execute: [client.enableNonRepudiationChecks] },
+        ),
+      )
+      .catch((error: unknown) => {
+        this.clientConfiguration = undefined;
+        throw error;
+      });
+    return this.clientConfiguration;
+  }
+
+  private safeReturnUrl(value: unknown, origin: string) {
+    const fallback = `${origin}/`;
+    if (
+      typeof value !== 'string' ||
+      value.length > 1024 ||
+      !value.startsWith('/') ||
+      value.startsWith('//') ||
+      /[\\\s]/u.test(value)
+    ) {
+      return fallback;
+    }
+    const url = new URL(value, origin);
+    return url.origin === origin && url.href.length <= 1024
+      ? url.href
+      : fallback;
+  }
+
+  private findAccount(identity: { logtoIssuer: string; logtoSubject: string }) {
+    return this.prisma.user.findUnique({
+      where: { logtoIssuer_logtoSubject: identity },
+      select: { id: true },
+    });
+  }
+
+  private async createAccount(
+    identity: { logtoIssuer: string; logtoSubject: string },
+    loadProfile: () => Promise<{
+      email?: string;
+      email_verified?: boolean;
+      preferred_username?: string;
+      name?: string;
+    }>,
+  ) {
+    const profile = await loadProfile();
+    if (!profile.email || profile.email_verified !== true) {
+      throw new Error('Logto must provide a verified email');
+    }
+    const email = profile.email.trim().toLowerCase();
+    const collision = await this.prisma.user.findFirst({
+      where: { email: { equals: email, mode: 'insensitive' } },
+      select: { logtoIssuer: true, logtoSubject: true, id: true },
+    });
+    if (collision) {
+      if (
+        collision.logtoIssuer === identity.logtoIssuer &&
+        collision.logtoSubject === identity.logtoSubject
+      ) {
+        return collision;
+      }
+      throw new AccountLinkRequired();
+    }
+
+    const name =
+      profile.preferred_username?.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) ||
+      'user';
+    const username = `${name}-${randomBytes(8).toString('hex')}`;
+    try {
+      return await this.prisma.user.create({
+        data: {
+          ...identity,
+          email,
+          username,
+          profile: { create: { displayName: profile.name } },
+        },
+        select: { id: true },
+      });
+    } catch (error) {
+      if (
+        !(error instanceof Prisma.PrismaClientKnownRequestError) ||
+        error.code !== 'P2002'
+      )
+        throw error;
+
+      const account = await this.findAccount(identity);
+      if (account) return account;
+      throw new AccountLinkRequired();
+    }
+  }
+}

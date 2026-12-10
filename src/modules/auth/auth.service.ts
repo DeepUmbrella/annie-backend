@@ -63,7 +63,7 @@ export class AuthService {
       include: { profile: true },
     });
 
-    if (!user) {
+    if (!user?.passwordHash) {
       throw new UnauthorizedException('邮箱或密码错误');
     }
 
