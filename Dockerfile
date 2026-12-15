@@ -36,18 +36,17 @@ RUN apk add --no-cache dumb-init curl openssl
 # Create non-root user
 RUN addgroup -g 1001 -S nodejs && adduser -S nestjs -u 1001
 
+RUN mkdir -p /app && chown nestjs:nodejs /app
 WORKDIR /app
 
 # Copy runtime artifacts from builder stage
-COPY --from=builder /app/package*.json ./
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/prisma ./prisma
-COPY --from=builder /app/prisma.config.ts ./prisma.config.ts
-COPY docs ./docs
+COPY --from=builder --chown=nestjs:nodejs /app/package*.json ./
+COPY --from=builder --chown=nestjs:nodejs /app/dist ./dist
+COPY --from=builder --chown=nestjs:nodejs /app/node_modules ./node_modules
+COPY --from=builder --chown=nestjs:nodejs /app/prisma ./prisma
+COPY --from=builder --chown=nestjs:nodejs /app/prisma.config.ts ./prisma.config.ts
+COPY --chown=nestjs:nodejs docs ./docs
 
-# Change ownership to non-root user
-RUN chown -R nestjs:nodejs /app
 USER nestjs
 
 # Set environment to production

@@ -62,8 +62,11 @@ backend Compose service.
 ## GitHub Actions setup
 
 Save a shell command in Cloud Assistant with the custom parameter `release`,
-working directory `/` and a 900-second timeout. The workflow specifies
-`annie-backend-release` as the execution user.
+working directory `/` and user `annie-backend-release`. The workflow sets
+a 30-minute command timeout to cover slow registry pulls and health checks.
+It waits up to 32 minutes for the execution result. Before retrying a timeout,
+verify the ECS execution, deployment lock, running version and journal. A
+pending journal triggers recovery on the next deployment.
 
 ```bash
 #!/bin/bash
