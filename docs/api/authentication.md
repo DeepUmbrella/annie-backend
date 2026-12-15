@@ -19,6 +19,10 @@
 
 在 Casdoor 模式下，跨源 API 请求携带凭据。写请求的 `Origin` 须与 `ANNIE_CASDOOR_FRONTEND_ORIGIN` 完全一致。原有密码登录、注册及其 Bearer JWT 在该模式下停用，已经登录的用户切换后通过 Casdoor 登录一次。应用会话最长保留七天。每个应用独立保存并撤销自身会话。
 
+### 保留未关联的旧账号登录
+
+切换期间可显式设置 `ANNIE_LEGACY_BRIDGE=true`。仅限仍有密码且未关联统一身份的旧账号，可在 `/login?legacy=1` 用原凭据登录博客。接口 `POST /api/v1/auth/legacy-login` 要求前端同源请求，签发博客会话 Cookie，不创建账号、不签发 JWT、不自动关联。在代理层为此路径限制频率。完成存量账号的归属核验并绑定后关闭开关。
+
 ### 迁移已有账号
 
 1. 备份 Annie 数据库并应用新增身份列的 Prisma migration。记录需要保留的 `users.id`，尤其是管理员和作者账号。

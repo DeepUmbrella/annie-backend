@@ -83,6 +83,22 @@ export class AuthController {
     return this.authService.login(loginDto.email, loginDto.password);
   }
 
+  @Post('legacy-login')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  legacyLogin(
+    @Req() request: Request,
+    @Res({ passthrough: true }) response: Response,
+    @Body() dto: LoginDto,
+  ) {
+    return this.casdoor.loginUnlinked(
+      request,
+      response,
+      dto.email,
+      dto.password,
+    );
+  }
+
   @Get('me')
   @Header('Cache-Control', 'no-store')
   @UseGuards(JwtAuthGuard)

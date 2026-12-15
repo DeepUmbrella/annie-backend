@@ -1,5 +1,11 @@
+import { compare } from 'bcryptjs';
 import { randomBytes } from 'node:crypto';
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
@@ -32,7 +38,7 @@ export class CasdoorAuthService {
   private clientConfiguration?: Promise<Configuration>;
 
   constructor(
-    config: ConfigService,
+    private readonly config: ConfigService,
     private readonly jwt: JwtService,
     private readonly prisma: PrismaService,
   ) {
@@ -126,33 +132,7 @@ export class CasdoorAuthService {
         (await this.createAccount(identity, async () =>
           client.fetchUserInfo(configuration, tokens.access_token, claims.sub),
         ));
-      const sessionToken = randomBytes(32).toString('base64url');
-      const expiresAt = new Date(Date.now() + sessionMilliseconds);
-      const previousToken = readCookie(request, settings.sessionCookie);
-
-      await this.prisma.$transaction([
-        this.prisma.session.deleteMany({
-          where: {
-            OR: [
-              { userId: account.id, expiresAt: { lte: new Date() } },
-              ...(previousToken
-                ? [{ token: sessionTokenHash(previousToken) }]
-                : []),
-            ],
-          },
-        }),
-        this.prisma.session.create({
-          data: {
-            userId: account.id,
-            token: sessionTokenHash(sessionToken),
-            expiresAt,
-          },
-        }),
-      ]);
-      response.cookie(settings.sessionCookie, sessionToken, {
-        ...settings.cookieOptions,
-        maxAge: sessionMilliseconds,
-      });
+      await this.startSession(request, response, account.id);
       response.redirect(transaction.returnUrl);
     } catch (error) {
       const code =
@@ -164,6 +144,69 @@ export class CasdoorAuthService {
         new URL(`/login?error=${code}`, settings.frontendOrigin).href,
       );
     }
+  }
+
+  // Existing blog users can still sign in before their separate identity is linked.
+  async loginUnlinked(
+    request: Request,
+    response: Response,
+    email: string,
+    password: string,
+  ) {
+    const settings = this.requireSettings();
+    if (this.config.get<string>('ANNIE_LEGACY_BRIDGE') !== 'true')
+      throw new NotFoundException();
+    requireAnnieOrigin(request, settings.frontendOrigin);
+    const user = await this.prisma.user.findUnique({
+      where: { email },
+      select: { id: true, casdoorIssuer: true, passwordHash: true },
+    });
+    if (
+      !user?.passwordHash ||
+      user.casdoorIssuer ||
+      !(await compare(password, user.passwordHash))
+    ) {
+      throw new UnauthorizedException(
+        '邮箱或密码错误，已关联账号请使用统一登录',
+      );
+    }
+    await this.startSession(request, response, user.id);
+    return { ok: true };
+  }
+
+  private async startSession(
+    request: Request,
+    response: Response,
+    userId: string,
+  ) {
+    const settings = this.requireSettings();
+    const sessionToken = randomBytes(32).toString('base64url');
+    const expiresAt = new Date(Date.now() + sessionMilliseconds);
+    const previousToken = readCookie(request, settings.sessionCookie);
+
+    await this.prisma.$transaction([
+      this.prisma.session.deleteMany({
+        where: {
+          OR: [
+            { userId, expiresAt: { lte: new Date() } },
+            ...(previousToken
+              ? [{ token: sessionTokenHash(previousToken) }]
+              : []),
+          ],
+        },
+      }),
+      this.prisma.session.create({
+        data: {
+          userId,
+          token: sessionTokenHash(sessionToken),
+          expiresAt,
+        },
+      }),
+    ]);
+    response.cookie(settings.sessionCookie, sessionToken, {
+      ...settings.cookieOptions,
+      maxAge: sessionMilliseconds,
+    });
   }
 
   async logout(request: Request, response: Response) {
