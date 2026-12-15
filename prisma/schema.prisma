@@ -32,8 +32,8 @@ model User {
   username      String   @unique
   email         String   @unique
   passwordHash  String?  @map("password_hash")
-  logtoIssuer   String?  @map("logto_issuer")
-  logtoSubject  String?  @map("logto_subject")
+  casdoorIssuer  String?  @map("casdoor_issuer")
+  casdoorSubject String?  @map("casdoor_subject")
   role          Role     @default(USER)
   createdAt     DateTime @default(now()) @map("created_at")
   updatedAt     DateTime @updatedAt @map("updated_at")
@@ -45,7 +45,7 @@ model User {
   chatSessions  ChatSession[]
 
   @@map("users")
-  @@unique([logtoIssuer, logtoSubject])
+  @@unique([casdoorIssuer, casdoorSubject])
   @@index([email])
   @@index([username])
 }

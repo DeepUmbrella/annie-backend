@@ -7,7 +7,7 @@ const callbackPath = '/api/v1/auth/callback';
 
 function requiredValue(config: ConfigService, name: string): string {
   const value = config.get<string>(name)?.trim();
-  if (!value) throw new Error(`${name} is required when Logto is enabled`);
+  if (!value) throw new Error(`${name} is required when Casdoor is enabled`);
   return value;
 }
 
@@ -32,32 +32,33 @@ function validUrl(value: string, name: string, allowLocalHttp = false): URL {
   return url;
 }
 
-export function getLogtoSettings(config: ConfigService) {
-  if (config.get<string>('ANNIE_LOGTO_ENABLED') !== 'true') return null;
+export function getCasdoorSettings(config: ConfigService) {
+  if (config.get<string>('ANNIE_CASDOOR_ENABLED') !== 'true') return null;
 
   const allowLocalHttp = config.get<string>('NODE_ENV') !== 'production';
   const issuer = validUrl(
-    requiredValue(config, 'ANNIE_LOGTO_ISSUER'),
-    'ANNIE_LOGTO_ISSUER',
+    requiredValue(config, 'ANNIE_CASDOOR_ISSUER'),
+    'ANNIE_CASDOOR_ISSUER',
   );
   const callback = validUrl(
-    requiredValue(config, 'ANNIE_LOGTO_CALLBACK_URL'),
-    'ANNIE_LOGTO_CALLBACK_URL',
+    requiredValue(config, 'ANNIE_CASDOOR_CALLBACK_URL'),
+    'ANNIE_CASDOOR_CALLBACK_URL',
     allowLocalHttp,
   );
   const frontend = validUrl(
-    requiredValue(config, 'ANNIE_LOGTO_FRONTEND_ORIGIN'),
-    'ANNIE_LOGTO_FRONTEND_ORIGIN',
+    requiredValue(config, 'ANNIE_CASDOOR_FRONTEND_ORIGIN'),
+    'ANNIE_CASDOOR_FRONTEND_ORIGIN',
     allowLocalHttp,
   );
-  const cookieSecret = requiredValue(config, 'ANNIE_LOGTO_COOKIE_SECRET');
+  const cookieSecret = requiredValue(config, 'ANNIE_CASDOOR_COOKIE_SECRET');
   if (
+    issuer.pathname !== '/' ||
     callback.pathname !== callbackPath ||
     frontend.pathname !== '/' ||
     cookieSecret.length < 32
   ) {
     throw new Error(
-      'Logto requires the documented callback path, frontend origin, and a cookie secret of at least 32 characters',
+      'Casdoor requires the documented callback path, frontend origin, and a cookie secret of at least 32 characters',
     );
   }
 
@@ -67,8 +68,8 @@ export function getLogtoSettings(config: ConfigService) {
     issuer,
     callback,
     frontendOrigin: frontend.origin,
-    appId: requiredValue(config, 'ANNIE_LOGTO_APP_ID'),
-    appSecret: requiredValue(config, 'ANNIE_LOGTO_APP_SECRET'),
+    appId: requiredValue(config, 'ANNIE_CASDOOR_APP_ID'),
+    appSecret: requiredValue(config, 'ANNIE_CASDOOR_APP_SECRET'),
     cookieSecret,
     sessionCookie: `${prefix}annie_session`,
     transactionCookie: `${prefix}annie_oidc`,

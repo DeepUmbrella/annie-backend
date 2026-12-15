@@ -8,11 +8,11 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import type { Request } from 'express';
 import {
-  getLogtoSettings,
+  getCasdoorSettings,
   readCookie,
   requireAnnieOrigin,
   sessionTokenHash,
-} from '../../modules/auth/logto-settings';
+} from '../../modules/auth/casdoor-settings';
 import { PrismaService } from '../database/prisma.service';
 
 type AuthUser = { userId: string; email: string; role: string };
@@ -20,23 +20,23 @@ type AuthRequest = Request & { user?: AuthUser };
 
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
-  private readonly logto: ReturnType<typeof getLogtoSettings>;
+  private readonly casdoor: ReturnType<typeof getCasdoorSettings>;
 
   constructor(
     private readonly jwtService: JwtService,
     private readonly prisma: PrismaService,
     config: ConfigService,
   ) {
-    this.logto = getLogtoSettings(config);
+    this.casdoor = getCasdoorSettings(config);
   }
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const request = context.switchToHttp().getRequest<AuthRequest>();
-    if (this.logto) {
-      const token = readCookie(request, this.logto.sessionCookie);
+    if (this.casdoor) {
+      const token = readCookie(request, this.casdoor.sessionCookie);
       if (!token) throw new UnauthorizedException('请先登录');
       if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
-        requireAnnieOrigin(request, this.logto.frontendOrigin);
+        requireAnnieOrigin(request, this.casdoor.frontendOrigin);
       }
 
       const session = await this.prisma.session.findUnique({

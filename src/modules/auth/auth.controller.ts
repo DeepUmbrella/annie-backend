@@ -14,7 +14,7 @@ import {
 } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { AuthService } from './auth.service';
-import { LogtoAuthService } from './logto-auth.service';
+import { CasdoorAuthService } from './casdoor-auth.service';
 import { RegisterDto, LoginDto, UpdateProfileDto } from './dto/auth.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -23,38 +23,38 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 export class AuthController {
   constructor(
     private readonly authService: AuthService,
-    private readonly logto: LogtoAuthService,
+    private readonly casdoor: CasdoorAuthService,
   ) {}
 
   @Get('config')
   @Header('Cache-Control', 'no-store')
   authConfig() {
-    return { provider: this.logto.settings ? 'logto' : 'legacy' };
+    return { provider: this.casdoor.settings ? 'casdoor' : 'legacy' };
   }
 
   @Get('login')
   @Header('Cache-Control', 'no-store')
-  loginWithLogto(
+  loginWithCasdoor(
     @Res() response: Response,
     @Query('returnTo') returnTo: unknown,
   ) {
-    return this.logto.begin(response, 'login', returnTo);
+    return this.casdoor.begin(response, 'login', returnTo);
   }
 
   @Get('register')
   @Header('Cache-Control', 'no-store')
-  registerWithLogto(
+  registerWithCasdoor(
     @Res() response: Response,
     @Query('returnTo') returnTo: unknown,
   ) {
-    return this.logto.begin(response, 'register', returnTo);
+    return this.casdoor.begin(response, 'register', returnTo);
   }
 
   @Get('callback')
   @Header('Cache-Control', 'no-store')
   @Header('Referrer-Policy', 'no-referrer')
-  logtoCallback(@Req() request: Request, @Res() response: Response) {
-    return this.logto.complete(request, response);
+  casdoorCallback(@Req() request: Request, @Res() response: Response) {
+    return this.casdoor.complete(request, response);
   }
 
   @Post('logout')
@@ -64,12 +64,12 @@ export class AuthController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ) {
-    return this.logto.logout(request, response);
+    return this.casdoor.logout(request, response);
   }
 
   @Post('register')
   async register(@Body() registerDto: RegisterDto) {
-    if (this.logto.settings) throw new GoneException('请使用统一注册');
+    if (this.casdoor.settings) throw new GoneException('请使用统一注册');
     return this.authService.register(
       registerDto.username,
       registerDto.email,
@@ -79,7 +79,7 @@ export class AuthController {
 
   @Post('login')
   async login(@Body() loginDto: LoginDto) {
-    if (this.logto.settings) throw new GoneException('请使用统一登录');
+    if (this.casdoor.settings) throw new GoneException('请使用统一登录');
     return this.authService.login(loginDto.email, loginDto.password);
   }
 

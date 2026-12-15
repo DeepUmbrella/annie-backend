@@ -7,11 +7,11 @@ import type { Request, Response } from 'express';
 import type { Configuration } from 'openid-client';
 import { PrismaService } from '../../common/database/prisma.service';
 import {
-  getLogtoSettings,
+  getCasdoorSettings,
   readCookie,
   requireAnnieOrigin,
   sessionTokenHash,
-} from './logto-settings';
+} from './casdoor-settings';
 
 const transactionSeconds = 10 * 60;
 const sessionMilliseconds = 7 * 24 * 60 * 60 * 1000;
@@ -26,9 +26,9 @@ type LoginTransaction = {
 class AccountLinkRequired extends Error {}
 
 @Injectable()
-export class LogtoAuthService {
-  readonly settings: ReturnType<typeof getLogtoSettings>;
-  private readonly logger = new Logger(LogtoAuthService.name);
+export class CasdoorAuthService {
+  readonly settings: ReturnType<typeof getCasdoorSettings>;
+  private readonly logger = new Logger(CasdoorAuthService.name);
   private clientConfiguration?: Promise<Configuration>;
 
   constructor(
@@ -36,7 +36,7 @@ export class LogtoAuthService {
     private readonly jwt: JwtService,
     private readonly prisma: PrismaService,
   ) {
-    this.settings = getLogtoSettings(config);
+    this.settings = getCasdoorSettings(config);
   }
 
   async begin(
@@ -64,8 +64,8 @@ export class LogtoAuthService {
       code_challenge_method: 'S256',
       state: transaction.state,
       nonce: transaction.nonce,
-      first_screen: mode === 'register' ? 'register' : 'sign_in',
     });
+    if (mode === 'register') authorization.pathname = '/signup/oauth/authorize';
 
     const proof = this.jwt.sign(transaction, {
       secret: settings.cookieSecret,
@@ -108,9 +108,18 @@ export class LogtoAuthService {
         },
       );
       const claims = tokens.claims();
-      if (!claims?.sub || !claims.iss) throw new Error('Missing OIDC identity');
+      if (
+        !claims?.sub ||
+        claims.iss !== settings.issuer.origin ||
+        claims.email_verified !== true
+      ) {
+        throw new Error('Verified Casdoor identity required');
+      }
 
-      const identity = { logtoIssuer: claims.iss, logtoSubject: claims.sub };
+      const identity = {
+        casdoorIssuer: claims.iss,
+        casdoorSubject: claims.sub,
+      };
       const existing = await this.findAccount(identity);
       const account =
         existing ??
@@ -150,7 +159,7 @@ export class LogtoAuthService {
         error instanceof AccountLinkRequired
           ? 'account_link_required'
           : 'auth_failed';
-      this.logger.warn(`Logto callback ended with ${code}`);
+      this.logger.warn(`Casdoor callback ended with ${code}`);
       response.redirect(
         new URL(`/login?error=${code}`, settings.frontendOrigin).href,
       );
@@ -177,7 +186,7 @@ export class LogtoAuthService {
       });
       return { redirectUrl: endSession.href };
     } catch {
-      this.logger.warn('Logto end-session URL is unavailable');
+      this.logger.warn('Casdoor end-session URL is unavailable');
       return { redirectUrl: fallback };
     }
   }
@@ -223,15 +232,18 @@ export class LogtoAuthService {
       : fallback;
   }
 
-  private findAccount(identity: { logtoIssuer: string; logtoSubject: string }) {
+  private findAccount(identity: {
+    casdoorIssuer: string;
+    casdoorSubject: string;
+  }) {
     return this.prisma.user.findUnique({
-      where: { logtoIssuer_logtoSubject: identity },
+      where: { casdoorIssuer_casdoorSubject: identity },
       select: { id: true },
     });
   }
 
   private async createAccount(
-    identity: { logtoIssuer: string; logtoSubject: string },
+    identity: { casdoorIssuer: string; casdoorSubject: string },
     loadProfile: () => Promise<{
       email?: string;
       email_verified?: boolean;
@@ -241,17 +253,17 @@ export class LogtoAuthService {
   ) {
     const profile = await loadProfile();
     if (!profile.email || profile.email_verified !== true) {
-      throw new Error('Logto must provide a verified email');
+      throw new Error('Casdoor must provide a verified email');
     }
     const email = profile.email.trim().toLowerCase();
     const collision = await this.prisma.user.findFirst({
       where: { email: { equals: email, mode: 'insensitive' } },
-      select: { logtoIssuer: true, logtoSubject: true, id: true },
+      select: { casdoorIssuer: true, casdoorSubject: true, id: true },
     });
     if (collision) {
       if (
-        collision.logtoIssuer === identity.logtoIssuer &&
-        collision.logtoSubject === identity.logtoSubject
+        collision.casdoorIssuer === identity.casdoorIssuer &&
+        collision.casdoorSubject === identity.casdoorSubject
       ) {
         return collision;
       }
@@ -259,7 +271,10 @@ export class LogtoAuthService {
     }
 
     const name =
-      profile.preferred_username?.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24) ||
+      (!profile.preferred_username?.includes('@') &&
+        profile.preferred_username
+          ?.replace(/[^a-zA-Z0-9_-]/g, '')
+          .slice(0, 24)) ||
       'user';
     const username = `${name}-${randomBytes(8).toString('hex')}`;
     try {

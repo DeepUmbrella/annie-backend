@@ -2,7 +2,7 @@ import { NestFactory } from '@nestjs/core';
 import { ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AppModule } from './app.module';
-import { getLogtoSettings } from './modules/auth/logto-settings';
+import { getCasdoorSettings } from './modules/auth/casdoor-settings';
 
 const DEFAULT_CORS_ORIGINS = [
   'http://localhost:3000',
@@ -30,9 +30,9 @@ async function bootstrap() {
   const corsOrigins = parseCorsOrigins(
     configService.get<string>('CORS_ORIGIN'),
   );
-  const logto = getLogtoSettings(configService);
-  if (logto && !corsOrigins.includes(logto.frontendOrigin)) {
-    corsOrigins.push(logto.frontendOrigin);
+  const casdoor = getCasdoorSettings(configService);
+  if (casdoor && !corsOrigins.includes(casdoor.frontendOrigin)) {
+    corsOrigins.push(casdoor.frontendOrigin);
   }
 
   // Enable CORS
@@ -55,7 +55,9 @@ async function bootstrap() {
 
   // Start server
   const port = configService.get<number>('PORT') || 3000;
-  await app.listen(port);
+  const bindHost = configService.get<string>('BIND_HOST');
+  if (bindHost) await app.listen(port, bindHost);
+  else await app.listen(port);
   console.log(`🚀 Application is running on: http://localhost:${port}`);
   console.log(
     `📊 Environment: ${configService.get('NODE_ENV') || 'development'}`,
@@ -63,4 +65,4 @@ async function bootstrap() {
   console.log(`🌐 CORS origins: ${corsOrigins.join(', ')}`);
 }
 
-bootstrap();
+void bootstrap();

@@ -3,7 +3,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { AuthService } from './auth.service';
 import { AuthController } from './auth.controller';
-import { LogtoAuthService } from './logto-auth.service';
+import { CasdoorAuthService } from './casdoor-auth.service';
 import { DatabaseModule } from '../../common/database/database.module';
 
 @Module({
@@ -20,7 +20,7 @@ import { DatabaseModule } from '../../common/database/database.module';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, LogtoAuthService],
+  providers: [AuthService, CasdoorAuthService],
   exports: [AuthService],
 })
 export class AuthModule {}
