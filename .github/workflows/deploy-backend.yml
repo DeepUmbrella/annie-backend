@@ -27,7 +27,7 @@ jobs:
       github.repository == 'DeepUmbrella/annie-backend' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 38
     environment: production
     permissions:
       contents: read
@@ -108,7 +108,7 @@ jobs:
             --region "$ECS_REGION_ID" --RegionId "$ECS_REGION_ID" \
             --InstanceId.1 "$ECS_INSTANCE_ID" --CommandId "$ECS_COMMAND_ID" \
             --Parameters "$parameters" --RepeatMode "$repeat_mode" --Username annie-backend-release \
-            --WorkingDir / --Timeout 900 --ClientToken "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
+            --WorkingDir / --Timeout 1800 --ClientToken "$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT")
 
           if [[ "$repeat_mode" == DryRun ]]; then
             if ! request_id=$(jq -er 'objects | select(has("Code") | not) | .RequestId | strings | select(test("^[A-Za-z0-9-]+$"))' \
@@ -126,7 +126,7 @@ jobs:
           printf '### ECS backend release\n\n- Release: `%s`\n- Invocation: `%s`\n' \
             "$RELEASE" "$invoke_id" >> "$GITHUB_STEP_SUMMARY"
 
-          deadline=$((SECONDS + 1020))
+          deadline=$((SECONDS + 1920))
           while (( SECONDS < deadline )); do
             if response=$(timeout 20s aliyun ecs DescribeInvocationResults \
               --region "$ECS_REGION_ID" --RegionId "$ECS_REGION_ID" \
