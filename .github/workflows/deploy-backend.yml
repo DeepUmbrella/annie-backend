@@ -1,6 +1,12 @@
 name: Deploy backend to ECS
 
 on:
+  workflow_call:
+    inputs:
+      release:
+        description: Immutable image digest from this commit's build
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       release:
@@ -17,11 +23,14 @@ concurrency:
 
 jobs:
   deploy:
-    if: github.repository == 'DeepUmbrella/annie-backend' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'DeepUmbrella/annie-backend' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 22
     environment: production
     permissions:
+      contents: read
       id-token: write
     env:
       RELEASE: ${{ inputs.release }}
@@ -35,6 +44,11 @@ jobs:
           OIDC_PROVIDER_ARN: ${{ vars.ALIYUN_OIDC_PROVIDER_ARN }}
           DEPLOY_ROLE_ARN: ${{ vars.ALIYUN_BACKEND_ROLE_ARN }}
         run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == push && ! "$RELEASE" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo 'An automatic deployment requires the digest published by this build.' >&2
+            exit 1
+          fi
           if [[ "$RELEASE" != preflight && "$RELEASE" != rollback && ! "$RELEASE" =~ ^sha256:[a-f0-9]{64}$ ]]; then
             echo 'Enter preflight, a sha256 digest from the image build summary, or rollback.' >&2
             exit 1
@@ -69,10 +83,22 @@ jobs:
       - name: Check or run the backend release
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
           ECS_REGION_ID: ${{ vars.ALIYUN_ECS_REGION_ID }}
           ECS_INSTANCE_ID: ${{ vars.ALIYUN_ECS_INSTANCE_ID }}
           ECS_COMMAND_ID: ${{ vars.ALIYUN_BACKEND_COMMAND_ID }}
         run: |
+          set -euo pipefail
+          # Check after acquiring the production lock, immediately before invoking ECS.
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+            [[ "$head" =~ ^[0-9a-f]{40}$ ]] || exit 1
+            if [[ "$head" != "$GITHUB_SHA" ]]; then
+              echo 'Skipped deployment because main has advanced.' | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          unset GH_TOKEN
           repeat_mode=Once
           if [[ "$RELEASE" == preflight ]]; then
             repeat_mode=DryRun
@@ -113,7 +139,7 @@ jobs:
               case "$status" in
                 ''|Pending|Running|Stopping) ;;
                 *)
-                  jq -c '{InvocationStatus, ExitCode, ErrorCode, ErrorInfo, Dropped, Output}' <<< "$result"
+                  jq -c '{InvocationStatus, ExitCode, ErrorCode, Dropped}' <<< "$result"
                   if [[ "$status" == Success ]] && jq -e '.ExitCode == 0' <<< "$result" >/dev/null; then
                     printf -- '- Result: success\n' >> "$GITHUB_STEP_SUMMARY"
                     exit 0

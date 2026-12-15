@@ -97,7 +97,16 @@ branch and set these environment variables.
 | `ALIYUN_OIDC_PROVIDER_ARN` | GitHub OIDC provider ARN |
 | `ALIYUN_BACKEND_ROLE_ARN` | Backend release role ARN |
 
-After the backend build pushes an image, run **Deploy backend to ECS** on
-`main` with the default `preflight` input. Cloud Assistant checks the request
-with `DryRun`. After preflight passes, enter the build's image digest for a
-release, or enter `rollback` to restore the saved image.
+A push or merge to `main` verifies the backend, publishes its image and
+automatically calls **Deploy backend to ECS** with the exact digest. Pull
+requests only verify. Running **Backend CI and image** manually builds and
+publishes without deploying. Automatic deployments check the current main
+commit after acquiring the production lock and skip stale builds.
+Set the repository Actions variable `AUTO_DEPLOY_DISABLED` to `true` to pause
+future automatic deployments. Remove it to resume on the next push.
+
+On `main`, manually run **Deploy backend to ECS** with `preflight` for a
+Cloud Assistant dry run, an image digest for a chosen release, or `rollback`
+to restore the saved image. Use the invocation ID in the summary to check
+Cloud Assistant before retrying a timeout. Schema changes still require a
+separate migration plan.
