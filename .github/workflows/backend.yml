@@ -10,6 +10,11 @@ on:
 permissions:
   contents: read
 
+# Serialize main pushes from the start. A newer queued push supersedes an older one.
+concurrency:
+  group: build-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: false
+
 env:
   NODE_IMAGE: docker.io/library/node:22-alpine
   NPM_REGISTRY: https://registry.npmjs.org
@@ -88,6 +93,8 @@ jobs:
             | jq -e '.content | type == "string" and length > 0'
 
   publish:
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
     name: Publish the backend image to GHCR
     needs: verify
     if: github.repository == 'DeepUmbrella/annie-backend' && github.ref == 'refs/heads/main'
@@ -109,6 +116,7 @@ jobs:
         run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
 
       - name: Build and publish the image
+        id: image
         run: |
           set -euo pipefail
           docker buildx create --driver docker-container --use
@@ -120,8 +128,22 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             --tag "$IMAGE:$GITHUB_SHA" --metadata-file "$metadata" .
           digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$metadata")
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
           {
             printf '### Published backend image\n\n'
             printf -- '- Commit: `%s`\n' "$GITHUB_SHA"
             printf -- '- Image: `%s@%s`\n' "$IMAGE" "$digest"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy the verified image
+    needs: publish
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'DeepUmbrella/annie-backend' && vars.AUTO_DEPLOY_DISABLED != 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/deploy-backend.yml
+    with:
+      release: ${{ needs.publish.outputs.digest }}
