@@ -10,7 +10,8 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
 import type { Request, Response } from 'express';
-import type { Configuration } from 'openid-client';
+import type { Configuration, UserInfoResponse } from 'openid-client';
+import { matchesInitialOwner } from '../feedback/initial-owner';
 import { PrismaService } from '../../common/database/prisma.service';
 import {
   getCasdoorSettings,
@@ -126,13 +127,23 @@ export class CasdoorAuthService {
         casdoorIssuer: claims.iss,
         casdoorSubject: claims.sub,
       };
-      const existing = await this.findAccount(identity);
-      const account =
-        existing ??
-        (await this.createAccount(identity, async () =>
-          client.fetchUserInfo(configuration, tokens.access_token, claims.sub),
+      let profile: Promise<UserInfoResponse> | undefined;
+      const loadProfile = () =>
+        (profile ??= client.fetchUserInfo(
+          configuration,
+          tokens.access_token,
+          claims.sub,
         ));
-      await this.startSession(request, response, account.id);
+      const account =
+        (await this.findAccount(identity)) ??
+        (await this.createAccount(identity, loadProfile));
+      const initialOwner = await matchesInitialOwner(
+        this.config.get<string>('FEEDBACK_INITIAL_OWNER_EMAIL'),
+        account.email,
+        { email: claims.email, email_verified: claims.email_verified },
+        loadProfile,
+      );
+      await this.startSession(request, response, account.id, initialOwner);
       response.redirect(transaction.returnUrl);
     } catch (error) {
       const code =
@@ -178,6 +189,7 @@ export class CasdoorAuthService {
     request: Request,
     response: Response,
     userId: string,
+    initialOwner = false,
   ) {
     const settings = this.requireSettings();
     const sessionToken = randomBytes(32).toString('base64url');
@@ -202,6 +214,15 @@ export class CasdoorAuthService {
           expiresAt,
         },
       }),
+      // Insert only. A returning first owner must never undo a handoff.
+      ...(initialOwner
+        ? [
+            this.prisma.feedbackOwner.createMany({
+              data: [{ id: 1, userId }],
+              skipDuplicates: true,
+            }),
+          ]
+        : []),
     ]);
     response.cookie(settings.sessionCookie, sessionToken, {
       ...settings.cookieOptions,
@@ -281,7 +302,7 @@ export class CasdoorAuthService {
   }) {
     return this.prisma.user.findUnique({
       where: { casdoorIssuer_casdoorSubject: identity },
-      select: { id: true },
+      select: { id: true, email: true },
     });
   }
 
@@ -301,7 +322,12 @@ export class CasdoorAuthService {
     const email = profile.email.trim().toLowerCase();
     const collision = await this.prisma.user.findFirst({
       where: { email: { equals: email, mode: 'insensitive' } },
-      select: { casdoorIssuer: true, casdoorSubject: true, id: true },
+      select: {
+        casdoorIssuer: true,
+        casdoorSubject: true,
+        id: true,
+        email: true,
+      },
     });
     if (collision) {
       if (
@@ -328,7 +354,7 @@ export class CasdoorAuthService {
           username,
           profile: { create: { displayName: profile.name } },
         },
-        select: { id: true },
+        select: { id: true, email: true },
       });
     } catch (error) {
       if (

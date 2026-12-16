@@ -48,6 +48,7 @@ class MockGatewayClient implements GatewayClient {
     this.sessions.set(sessionKey, sessionId);
     return {
       sessionId,
+      sessionKey,
       sendMessageStream: (_message: string) =>
         new Observable<RawFrame>(() => {
           // Default: never emit (tests drive frames via frameGenerator option).
